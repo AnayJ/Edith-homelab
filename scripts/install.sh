@@ -1,6 +1,7 @@
+
 #!/bin/bash
 
-set -e
+set -Eeuo pipefail
 
 echo "======================================"
 echo "        EDITH HOMELAB INSTALLER"
@@ -40,7 +41,7 @@ echo "Data directory: $DATA_DIR"
 # --------------------------------------
 
 echo ""
-echo "[1/6] Installing prerequisites..."
+echo "[1/7] Installing prerequisites..."
 
 apt update
 
@@ -48,14 +49,81 @@ apt install -y \
     git \
     curl \
     ca-certificates \
-    gnupg
+    gnupg \
+    openssh-server
+
+systemctl enable --now ssh
 
 # --------------------------------------
-# 2. Docker
+# 2. Tailscale installation and login
 # --------------------------------------
 
 echo ""
-echo "[2/6] Installing Docker..."
+echo "[2/7] Installing Tailscale..."
+
+if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+else
+    echo "Tailscale is already installed."
+fi
+
+systemctl enable --now tailscaled
+
+echo ""
+echo "======================================"
+echo "       TAILSCALE AUTHENTICATION"
+echo "======================================"
+
+# Initiate authentication if not already connected
+if ! tailscale ip -4 >/dev/null 2>&1; then
+    echo ""
+    echo "Starting Tailscale login..."
+    echo "Open the authentication URL shown below."
+    echo ""
+
+    tailscale up || true
+fi
+
+# Wait for authentication and IP assignment
+TAILSCALE_IP=""
+
+for attempt in $(seq 1 120); do
+    TAILSCALE_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
+
+    if [ -n "$TAILSCALE_IP" ]; then
+        break
+    fi
+
+    if [ "$attempt" -eq 1 ]; then
+        echo "Waiting for Tailscale authentication..."
+        echo "Complete the login in your browser."
+    fi
+
+    sleep 5
+done
+
+if [ -z "$TAILSCALE_IP" ]; then
+    echo ""
+    echo "ERROR: Tailscale authentication was not completed."
+    echo "Run 'sudo tailscale up' and authenticate, then rerun this installer."
+    exit 1
+fi
+
+echo ""
+echo "Tailscale connected successfully."
+echo "Edith Tailscale IP: $TAILSCALE_IP"
+
+# Save the Tailscale IP for reference
+mkdir -p "$EDITH_DIR"
+echo "$TAILSCALE_IP" > "$EDITH_DIR/tailscale-ip"
+chmod 644 "$EDITH_DIR/tailscale-ip"
+
+# --------------------------------------
+# 3. Docker
+# --------------------------------------
+
+echo ""
+echo "[3/7] Installing Docker..."
 
 if command -v docker >/dev/null 2>&1; then
     echo "Docker is already installed."
@@ -67,11 +135,11 @@ systemctl enable docker
 systemctl start docker
 
 # --------------------------------------
-# 3. Edith directories
+# 4. Edith directories
 # --------------------------------------
 
 echo ""
-echo "[3/6] Creating Edith data directories..."
+echo "[4/7] Creating Edith data directories..."
 
 mkdir -p \
     "$DATA_DIR/immich/library" \
@@ -81,11 +149,11 @@ mkdir -p \
     "$DATA_DIR/gitea"
 
 # --------------------------------------
-# 4. Docker network
+# 5. Docker network
 # --------------------------------------
 
 echo ""
-echo "[4/6] Configuring Docker network..."
+echo "[5/7] Configuring Docker network..."
 
 if docker network inspect homelab >/dev/null 2>&1; then
     echo "Docker network 'homelab' already exists."
@@ -97,11 +165,11 @@ else
 fi
 
 # --------------------------------------
-# 5. Immich configuration
+# 6. Immich configuration
 # --------------------------------------
 
 echo ""
-echo "[5/6] Configuring Immich..."
+echo "[6/7] Configuring Immich..."
 
 IMMICH_DIR="$REPO_DIR/docker/immich"
 IMMICH_ENV="$IMMICH_DIR/.env"
@@ -133,11 +201,11 @@ EOF
 fi
 
 # --------------------------------------
-# 6. Deploy services
+# 7. Deploy services
 # --------------------------------------
 
 echo ""
-echo "[6/6] Deploying Edith services..."
+echo "[7/7] Deploying Edith services..."
 
 # Preflight check
 for SERVICE in "${SERVICES[@]}"; do
@@ -186,6 +254,14 @@ echo "Docker Compose:"
 docker compose version
 
 echo ""
+echo "Tailscale:"
+tailscale status
+
+echo ""
+echo "Edith Tailscale IP:"
+echo "$TAILSCALE_IP"
+
+echo ""
 echo "Docker network:"
 docker network inspect homelab \
     --format 'Name: {{.Name}} | Driver: {{.Driver}} | Subnet: {{range .IPAM.Config}}{{.Subnet}}{{end}}'
@@ -195,4 +271,16 @@ echo "Running containers:"
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
 echo ""
-echo "Edith is ready."
+echo "======================================"
+echo "       EDITH IS READY"
+echo "======================================"
+
+echo ""
+echo "Access your services using:"
+echo "http://$TAILSCALE_IP:<SERVICE_PORT>"
+echo ""
+echo "SSH:"
+echo "ssh $(logname 2>/dev/null || echo '<ubuntu-user>')@$TAILSCALE_IP"
+echo ""
+echo "Tailscale IP saved at: $EDITH_DIR/tailscale-ip"
+echo ""
